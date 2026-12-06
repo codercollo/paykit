@@ -1,0 +1,170 @@
+Project paykit {
+  database_type: 'PostgreSQL'
+  Note: 'PayKit payment backend. Amounts are BIGINT minor units + ISO 4217 currency.'
+}
+
+Enum payment_order_status {
+  NOT_STARTED
+  EXECUTING
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+Enum ledger_direction {
+  D [note: 'debit']
+  C [note: 'credit']
+}
+
+Table payment_events {
+  checkout_id text [pk]
+  buyer_id text [not null]
+  redirect_url text [not null]
+  is_payment_done boolean [not null, default: false]
+  created_at timestamptz [not null, default: `now()`]
+  Note: 'One checkout. Contains 1..N payment orders.'
+}
+
+Table payment_orders {
+  payment_order_id text [pk, note: 'Also the PSP nonce / idempotency key']
+  checkout_id text [not null, ref: > payment_events.checkout_id]
+  seller_account text [not null]
+  amount_minor bigint [not null, note: 'CHECK (amount_minor > 0)']
+  currency char(3) [not null]
+  status payment_order_status [not null, default: 'NOT_STARTED']
+  psp text
+  psp_token text
+  failure_code text
+  wallet_updated boolean [not null, default: false]
+  ledger_updated boolean [not null, default: false]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    checkout_id
+    (status, updated_at) [name: 'idx_orders_stuck']
+    (psp, psp_token) [unique, note: 'WHERE psp_token IS NOT NULL']
+  }
+  Note: 'Status changes use compare-and-set: UPDATE ... WHERE id=$1 AND status=$2'
+}
+
+Table order_events {
+  id bigserial [pk]
+  payment_order_id text [not null, ref: > payment_orders.payment_order_id]
+  from_status payment_order_status
+  to_status payment_order_status [not null]
+  source text [not null, note: 'api | worker | webhook | poller | reconcile']
+  detail jsonb
+  created_at timestamptz [not null, default: `now()`]
+  Note: 'Append-only state history.'
+}
+
+Table idempotency_keys {
+  scope text
+  key text
+  request_hash bytea [not null]
+  status text [not null, note: 'IN_PROGRESS | COMPLETED']
+  response_code int
+  response_body jsonb
+  expires_at timestamptz [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (scope, key) [pk]
+  }
+}
+
+Table webhook_events {
+  psp text
+  psp_event_id text
+  payload jsonb [not null]
+  received_at timestamptz [not null, default: `now()`]
+  processed_at timestamptz
+
+  indexes {
+    (psp, psp_event_id) [pk]
+  }
+  Note: 'Dedupes PSP webhook deliveries.'
+}
+
+Table ledger_accounts {
+  account_id text [pk, note: 'e.g. buyer:B1, seller:S1, platform:bank']
+  type text [not null, note: 'asset | liability | revenue | external']
+  currency char(3) [not null]
+}
+
+Table ledger_txns {
+  id bigserial [pk]
+  source_type text [not null, note: 'payment_order | payout | adjustment | reversal']
+  source_id text [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (source_type, source_id) [unique, name: 'uq_ledger_source']
+  }
+  Note: 'Unique source makes posting idempotent. No UPDATE/DELETE.'
+}
+
+Table ledger_entries {
+  id bigserial [pk]
+  txn_id bigint [not null, ref: > ledger_txns.id]
+  account_id text [not null, ref: > ledger_accounts.account_id]
+  direction ledger_direction [not null]
+  amount_minor bigint [not null, note: 'CHECK (amount_minor > 0)']
+  currency char(3) [not null]
+  created_at timestamptz [not null, default: `now()`]
+  Note: 'Deferred trigger: SUM(D) = SUM(C) per txn. Immutable.'
+}
+
+Table wallets {
+  seller_account text
+  currency char(3)
+  available_minor bigint [not null, default: 0, note: 'CHECK (>= 0)']
+  reserved_minor bigint [not null, default: 0, note: 'CHECK (>= 0)']
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (seller_account, currency) [pk]
+  }
+  Note: 'Cached projection of the ledger. Verified by reconciliation.'
+}
+
+Table payouts {
+  payout_id text [pk, note: 'Idempotency key at the payout provider']
+  seller_account text [not null]
+  amount_minor bigint [not null]
+  currency char(3) [not null]
+  status text [not null, note: 'REQUESTED | RESERVED | EXECUTING | SUCCESS | FAILED']
+  provider_ref text
+  created_at timestamptz [not null, default: `now()`]
+}
+
+Table outbox {
+  id bigserial [pk]
+  topic text [not null]
+  key text [not null]
+  payload jsonb [not null]
+  dispatched_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    id [note: 'partial: WHERE dispatched_at IS NULL']
+  }
+  Note: 'Transactional outbox. Relay publishes to Kafka with SKIP LOCKED.'
+}
+
+Table mismatches {
+  id bigserial [pk]
+  business_date date [not null]
+  payment_order_id text [ref: > payment_orders.payment_order_id]
+  kind text [not null, note: 'STATUS_DIFF | AMOUNT_DIFF | MISSING_INTERNAL | MISSING_EXTERNAL | LEDGER_WALLET_DIFF']
+  category text [not null, note: 'AUTO | MANUAL | UNKNOWN']
+  state text [not null, default: 'OPEN', note: 'OPEN | ADJUSTED | IN_REVIEW | RESOLVED']
+  detail jsonb [not null]
+  created_at timestamptz [not null, default: `now()`]
+}
+
+// Logical links (not enforced by FK): source_type + source_id
+// payment_orders.payment_order_id -> ledger_txns.source_id (source_type = 'payment_order')
+// payouts.payout_id              -> ledger_txns.source_id (source_type = 'payout')
+// wallets.seller_account         -> payment_orders.seller_account / payouts.seller_account
