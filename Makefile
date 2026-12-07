@@ -6,10 +6,14 @@ postgres:
 	docker run --name paykit-postgres -e POSTGRES_USER=paykit -e POSTGRES_PASSWORD=paykit -e POSTGRES_DB=paykit -p 5432:5432 -d postgres:17-alpine
 
 migrateup:
-	migrate -path internal/db/migration -database "$(DB_URL)" -verbose up
+	MSYS_NO_PATHCONV=1 docker run --rm --network container:paykit-postgres \
+		-v "$(CURDIR)/internal/db/migration:/migrations" \
+		migrate/migrate -path=/migrations -database "$(DB_URL)" -verbose up
 
 migratedown:
-	migrate -path internal/db/migration -database "$(DB_URL)" -verbose down 1
+	MSYS_NO_PATHCONV=1 docker run --rm --network container:paykit-postgres \
+		-v "$(CURDIR)/internal/db/migration:/migrations" \
+		migrate/migrate -path=/migrations -database "$(DB_URL)" -verbose down 1
 
 sqlc:
 	sqlc generate
@@ -22,7 +26,7 @@ proto:
 		proto/paykit/v1/paykit.proto
 
 mock:
-	mockgen -package mockdb -destination internal/db/mock/store.go github.com/yourorg/paykit/internal/db Store
+	mockgen -package mockdb -destination internal/db/mock/store.go github.com/codercollo/paykit/internal/db Store
 
 test:
 	go test -v -race ./...

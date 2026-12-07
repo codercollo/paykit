@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	sqlcdb "github.com/codercollo/paykit/internal/db/sqlc"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
