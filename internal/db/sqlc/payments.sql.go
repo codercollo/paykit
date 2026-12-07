@@ -169,6 +169,23 @@ func (q *Queries) GetPaymentOrder(ctx context.Context, paymentOrderID string) (P
 	return i, err
 }
 
+const markPaymentEventDoneIfComplete = `-- name: MarkPaymentEventDoneIfComplete :exec
+UPDATE payment_events pe
+SET is_payment_done = TRUE
+WHERE pe.checkout_id = $1
+  AND NOT EXISTS (
+      SELECT 1
+      FROM payment_orders po
+      WHERE po.checkout_id = pe.checkout_id
+        AND po.status <> 'SUCCESS'
+  )
+`
+
+func (q *Queries) MarkPaymentEventDoneIfComplete(ctx context.Context, checkoutID string) error {
+	_, err := q.db.Exec(ctx, markPaymentEventDoneIfComplete, checkoutID)
+	return err
+}
+
 const markPaymentOrderFinalized = `-- name: MarkPaymentOrderFinalized :one
 UPDATE payment_orders
 SET wallet_updated = $2,

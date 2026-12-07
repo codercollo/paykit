@@ -78,9 +78,11 @@ func Parse(amountStr, currency string) (Money, error) {
 
 	intVal, err := strconv.ParseInt(intPart, 10, 64)
 	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return Money{}, fmt.Errorf("%w: %w", ErrOverflow, err)
+		}
 		return Money{}, fmt.Errorf("%w: %w", ErrInvalidAmount, err)
 	}
-
 	if intVal > math.MaxInt64/scale {
 		return Money{}, ErrOverflow
 	}

@@ -24,6 +24,7 @@ type Querier interface {
 	GetPaymentOrder(ctx context.Context, paymentOrderID string) (PaymentOrder, error)
 	GetWalletForUpdate(ctx context.Context, arg GetWalletForUpdateParams) (Wallet, error)
 	ListLedgerEntriesByTxn(ctx context.Context, txnID int64) ([]LedgerEntry, error)
+	MarkPaymentEventDoneIfComplete(ctx context.Context, checkoutID string) error
 	MarkPaymentOrderFinalized(ctx context.Context, arg MarkPaymentOrderFinalizedParams) (PaymentOrder, error)
 	ReleaseWalletReserved(ctx context.Context, arg ReleaseWalletReservedParams) (Wallet, error)
 	ReserveWalletFunds(ctx context.Context, arg ReserveWalletFundsParams) (Wallet, error)

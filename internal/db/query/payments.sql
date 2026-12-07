@@ -54,6 +54,17 @@ RETURNING payment_order_id, checkout_id, seller_account, amount_minor, currency,
           status, psp, psp_token, failure_code, wallet_updated, ledger_updated,
           created_at, updated_at;
 
+-- name: MarkPaymentEventDoneIfComplete :exec
+UPDATE payment_events pe
+SET is_payment_done = TRUE
+WHERE pe.checkout_id = $1
+  AND NOT EXISTS (
+      SELECT 1
+      FROM payment_orders po
+      WHERE po.checkout_id = pe.checkout_id
+        AND po.status <> 'SUCCESS'
+  );          
+
 -- name: AppendOrderEvent :one
 INSERT INTO order_events (
     payment_order_id,
