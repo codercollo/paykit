@@ -1,0 +1,6 @@
+# Force Linguist to count Go files inside an ignored directory (e.g., docs/ or vendor/)
+docs/*.go linguist-documentation=false
+vendor/*.go linguist-vendored=false
+
+# Stop non-script files (like .env.example) from inflating your Shell percentage
+.env* linguist-detectable=false
