@@ -82,4 +82,4 @@ Plug in your own PSP, payout provider, or risk checker by implementing the inter
 
 ## Status
 
-Draft v0.1. Not production-ready until the milestones in `spec.md` are complete.
+v0.1.
