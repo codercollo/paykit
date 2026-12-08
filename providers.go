@@ -28,15 +28,14 @@ type RegisterRequest struct {
 }
 
 type WebhookEvent struct {
-	EventID        string
-	PSP            string
-	PaymentOrderID string
-	Token          string
-	Status         ProviderStatus
-	FailureCode    string
-	OccurredAt     time.Time
+	EventID        string         `json:"event_id"`
+	PSP            string         `json:"psp"`
+	PaymentOrderID string         `json:"payment_order_id"`
+	Token          string         `json:"token"`
+	Status         ProviderStatus `json:"status"`
+	FailureCode    string         `json:"failure_code,omitempty"`
+	OccurredAt     time.Time      `json:"occurred_at"`
 }
-
 type SettlementRecord struct {
 	PaymentOrderID string
 	Token          string

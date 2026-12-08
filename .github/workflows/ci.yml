@@ -10,6 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DB_SOURCE: postgres://paykit:paykit@localhost:5432/paykit?sslmode=disable
+      KAFKA_BROKERS: localhost:9092
       TOKEN_SYMMETRIC_KEY: 0123456789abcdef0123456789abcdef
     services:
       postgres:
@@ -21,12 +22,12 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U paykit -d paykit"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
       kafka:
-        image: apache/kafka:3.8.1
+        image: apache/kafka:3.9.0
         env:
           KAFKA_NODE_ID: 1
           KAFKA_PROCESS_ROLES: broker,controller
@@ -36,8 +37,16 @@ jobs:
           KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
           KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
           KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+          CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
         ports:
           - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
 
     steps:
       - name: Checkout
@@ -48,6 +57,9 @@ jobs:
         with:
           go-version: "1.24"
           cache: true
+
+      - name: Add Go bin to PATH
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Install golang-migrate and sqlc
         run: |
@@ -69,6 +81,11 @@ jobs:
 
       - name: Lint
         run: golangci-lint run ./...
+
+      - name: Vet and build binaries
+        run: |
+          go vet ./...
+          go build ./...
 
       - name: Test with race detector
         run: go test -race ./...

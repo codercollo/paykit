@@ -1,0 +1,112 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: paykit-postgres
+    environment:
+      POSTGRES_USER: paykit
+      POSTGRES_PASSWORD: paykit
+      POSTGRES_DB: paykit
+    ports:
+      - "5432:5432"
+    volumes:
+      - paykit_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U paykit -d paykit" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Kafka uses the image's built-in single-node KRaft defaults (reachable on
+  # localhost:9092 from the host, topics auto-created). Overriding the listener
+  # env vars is what triggered the "0.0.0.0" crash, so none are set here.
+  # No volume: data is wiped on container recreate, fine for local dev.
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: paykit-kafka
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: [ "CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: paykit-migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./internal/db/migration:/migrations:ro
+    command: [ "-path", "/migrations", "-database", "postgres://paykit:paykit@postgres:5432/paykit?sslmode=disable", "up" ]
+    restart: "no"
+
+  # server and worker are behind the "app" profile so `docker compose up -d`
+  # only starts infrastructure. Run them on the host with `make server` and
+  # `make worker`. To run them in containers: `docker compose --profile app up -d`
+  # (this also needs Kafka to advertise an address reachable from containers).
+  server:
+    profiles: [ "app" ]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: paykit-server
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      ENVIRONMENT: development
+      HTTP_ADDRESS: ":8080"
+      GRPC_ADDRESS: ":9090"
+      DB_SOURCE: "postgres://paykit:paykit@postgres:5432/paykit?sslmode=disable"
+      DB_AUTO_MIGRATE: "false"
+      KAFKA_BROKERS: "kafka:9092"
+      TOKEN_SYMMETRIC_KEY: "0123456789abcdef0123456789abcdef"
+      ACCESS_TOKEN_DURATION: "15m"
+      DEFAULT_CURRENCY: "USD"
+      IDEMPOTENCY_TTL: "24h"
+      PSP_NAME: "mock"
+      PSP_API_KEY: "pk_test_local_paykit_key"
+      PSP_WEBHOOK_SECRET: "whsec_local_paykit_secret"
+      RATE_LIMIT_RPS: "50"
+      CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://localhost:8080"
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    command: [ "serve" ]
+    restart: unless-stopped
+
+  worker:
+    profiles: [ "app" ]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: paykit-worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      ENVIRONMENT: development
+      DB_SOURCE: "postgres://paykit:paykit@postgres:5432/paykit?sslmode=disable"
+      DB_AUTO_MIGRATE: "false"
+      KAFKA_BROKERS: "kafka:9092"
+      TOKEN_SYMMETRIC_KEY: "0123456789abcdef0123456789abcdef"
+      DEFAULT_CURRENCY: "USD"
+      PSP_NAME: "mock"
+      PSP_API_KEY: "pk_test_local_paykit_key"
+      PSP_WEBHOOK_SECRET: "whsec_local_paykit_secret"
+      PSP_POLL_AFTER: "2m"
+      PAYMENT_STUCK_THRESHOLD: "15m"
+      MAX_RETRY: "8"
+      RETRY_BASE_DELAY: "1s"
+      RETRY_MAX_DELAY: "10m"
+    command: [ "worker" ]
+    restart: unless-stopped
+
+volumes:
+  paykit_pgdata:

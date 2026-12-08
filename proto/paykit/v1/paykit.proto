@@ -1,0 +1,67 @@
+syntax = "proto3";
+
+package paykit.v1;
+
+option go_package = "github.com/codercollo/paykit/gen/paykit/v1;paykitv1";
+
+enum ProviderStatus {
+  PROVIDER_STATUS_UNSPECIFIED = 0;
+  PROVIDER_STATUS_PENDING = 1;
+  PROVIDER_STATUS_SUCCESS = 2;
+  PROVIDER_STATUS_FAILED = 3;
+}
+
+message Money {
+  int64 minor = 1;
+  string currency = 2;
+}
+
+message PaymentOrderInput {
+  string payment_order_id = 1;
+  string seller_account = 2;
+  Money amount = 3;
+}
+
+message CreatePaymentRequest {
+  string checkout_id = 1;
+  string buyer_id = 2;
+  string redirect_url = 3;
+  repeated PaymentOrderInput payment_orders = 4;
+}
+
+message OrderSummary {
+  string payment_order_id = 1;
+  string seller_account = 2;
+  Money amount = 3;
+  string status = 4;
+  string psp_token = 5;
+}
+
+message CreatePaymentResponse {
+  string checkout_id = 1;
+  repeated OrderSummary orders = 2;
+}
+
+message GetOrderRequest {
+  string payment_order_id = 1;
+}
+
+message GetOrderResponse {
+  OrderSummary order = 1;
+}
+
+message WebhookEvent {
+  string event_id = 1;
+  string psp = 2;
+  string payment_order_id = 3;
+  string token = 4;
+  ProviderStatus status = 5;
+  string failure_code = 6;
+  string occurred_at_rfc3339 = 7;
+}
+
+service PaymentService {
+  rpc CreatePayment(CreatePaymentRequest) returns (CreatePaymentResponse);
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResponse);
+  rpc IngestWebhook(WebhookEvent) returns (OrderSummary);
+}

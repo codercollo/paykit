@@ -11,6 +11,7 @@ import (
 	sqlcdb "github.com/codercollo/paykit/internal/db/sqlc"
 	"github.com/codercollo/paykit/internal/domain"
 	"github.com/codercollo/paykit/money"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -19,6 +20,13 @@ var (
 	ErrEmptyPaymentOrders  = errors.New("at least one payment order is required")
 	ErrInvalidOrderInput   = errors.New("invalid payment order input")
 	ErrTerminalOrderStatus = errors.New("target status is not terminal")
+)
+
+// Ledger account types. Adjust these two values to match the CHECK constraint /
+// enum on ledger_accounts.type in your migration.
+const (
+	accountTypeAsset     = "asset"
+	accountTypeLiability = "liability"
 )
 
 type OrderInput struct {
@@ -240,9 +248,25 @@ func (s *PaymentService) transitionOrder(
 	})
 }
 
-// FinalizeOrder atomically transitions an order to SUCCESS or FAILED, posts balanced ledger
-// entries, credits the seller wallet on SUCCESS, and marks the checkout complete when all
-// child orders succeed.
+// HandleWebhookOutcome satisfies worker.PaymentFinalizer.
+func (s *PaymentService) HandleWebhookOutcome(ctx context.Context, orderID, providerRef string, success bool, reason string) error {
+	status := domain.StatusSuccess
+	if !success {
+		status = domain.StatusFailed
+	}
+	return s.FinalizeOrder(ctx, FinalizeOrderInput{
+		PaymentOrderID: orderID,
+		FinalStatus:    status,
+		Source:         "webhook",
+		FailureCode:    reason,
+	})
+}
+
+// FinalizeOrder moves an order to SUCCESS or FAILED. On SUCCESS it posts the balanced ledger
+// entries, credits the seller wallet and sets the finalized flags. Everything happens in ONE
+// database transaction, so a crash can never leave a terminal order without its ledger/wallet
+// update, and a redelivered message cannot credit the wallet twice: a terminal order is a no-op,
+// and the credit only happens when the ledger txn for this order was newly created.
 func (s *PaymentService) FinalizeOrder(ctx context.Context, in FinalizeOrderInput) error {
 	if !in.FinalStatus.Terminal() {
 		return fmt.Errorf("%w: got %s", ErrTerminalOrderStatus, in.FinalStatus)
@@ -252,8 +276,7 @@ func (s *PaymentService) FinalizeOrder(ctx context.Context, in FinalizeOrderInpu
 		source = "worker"
 	}
 
-	var order sqlcdb.PaymentOrder
-	err := s.store.ExecTx(ctx, func(q *sqlcdb.Queries) error {
+	return s.store.ExecTx(ctx, func(q *sqlcdb.Queries) error {
 		current, err := q.GetPaymentOrder(ctx, in.PaymentOrderID)
 		if err != nil {
 			return fmt.Errorf("load payment order: %w", err)
@@ -261,8 +284,7 @@ func (s *PaymentService) FinalizeOrder(ctx context.Context, in FinalizeOrderInpu
 
 		fromStatus := domain.OrderStatus(current.Status)
 		if fromStatus.Terminal() {
-			order = current
-			return nil
+			return nil // already finalized: duplicate or redelivered event
 		}
 
 		if err := domain.ValidateTransition(fromStatus, in.FinalStatus); err != nil {
@@ -291,43 +313,70 @@ func (s *PaymentService) FinalizeOrder(ctx context.Context, in FinalizeOrderInpu
 			return fmt.Errorf("append finalize order event: %w", err)
 		}
 
-		order = updated
-		return nil
-	})
-	if err != nil {
-		return err
-	}
+		if domain.OrderStatus(updated.Status) != domain.StatusSuccess {
+			return nil
+		}
 
-	if domain.OrderStatus(order.Status) != domain.StatusSuccess {
-		return nil
-	}
+		amt := money.Money{Minor: updated.AmountMinor, Currency: updated.Currency}
+		sellerAcct := "seller:" + updated.SellerAccount
 
-	amt := money.Money{Minor: order.AmountMinor, Currency: order.Currency}
-	if _, err := s.ledger.Post(ctx, PostRequest{
-		SourceType: "payment_order",
-		SourceID:   order.PaymentOrderID,
-		Entries: []PostingEntry{
-			{AccountID: s.clearingAcc, Direction: Debit, Money: amt},
-			{AccountID: "seller:" + order.SellerAccount, Direction: Credit, Money: amt},
-		},
-	}); err != nil {
-		return fmt.Errorf("post payment ledger: %w", err)
-	}
+		// Ledger accounts must exist before entries reference them.
+		if _, err := q.UpsertLedgerAccount(ctx, sqlcdb.UpsertLedgerAccountParams{
+			AccountID: s.clearingAcc, Type: accountTypeAsset, Currency: amt.Currency,
+		}); err != nil {
+			return fmt.Errorf("ensure clearing account: %w", err)
+		}
+		if _, err := q.UpsertLedgerAccount(ctx, sqlcdb.UpsertLedgerAccountParams{
+			AccountID: sellerAcct, Type: accountTypeLiability, Currency: amt.Currency,
+		}); err != nil {
+			return fmt.Errorf("ensure seller account: %w", err)
+		}
 
-	if _, err := s.ledger.CreditAvailable(ctx, order.SellerAccount, amt); err != nil {
-		return fmt.Errorf("credit seller wallet: %w", err)
-	}
+		txn, err := q.CreateLedgerTxn(ctx, sqlcdb.CreateLedgerTxnParams{
+			SourceType: "payment_order",
+			SourceID:   updated.PaymentOrderID,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Already posted (should not happen while the CAS gates this path): never credit twice.
+				return nil
+			}
+			return fmt.Errorf("create ledger txn: %w", err)
+		}
 
-	return s.store.ExecTx(ctx, func(q *sqlcdb.Queries) error {
+		if _, err := q.CreateLedgerEntry(ctx, sqlcdb.CreateLedgerEntryParams{
+			TxnID: txn.ID, AccountID: s.clearingAcc, Direction: "D",
+			AmountMinor: amt.Minor, Currency: amt.Currency,
+		}); err != nil {
+			return fmt.Errorf("ledger debit: %w", err)
+		}
+		if _, err := q.CreateLedgerEntry(ctx, sqlcdb.CreateLedgerEntryParams{
+			TxnID: txn.ID, AccountID: sellerAcct, Direction: "C",
+			AmountMinor: amt.Minor, Currency: amt.Currency,
+		}); err != nil {
+			return fmt.Errorf("ledger credit: %w", err)
+		}
+
+		if _, err := q.UpsertWallet(ctx, sqlcdb.UpsertWalletParams{
+			SellerAccount: updated.SellerAccount, Currency: amt.Currency,
+		}); err != nil {
+			return fmt.Errorf("ensure wallet: %w", err)
+		}
+		if _, err := q.CreditWalletAvailable(ctx, sqlcdb.CreditWalletAvailableParams{
+			SellerAccount: updated.SellerAccount, Currency: amt.Currency, AvailableMinor: amt.Minor,
+		}); err != nil {
+			return fmt.Errorf("credit seller wallet: %w", err)
+		}
+
 		if _, err := q.MarkPaymentOrderFinalized(ctx, sqlcdb.MarkPaymentOrderFinalizedParams{
-			PaymentOrderID: order.PaymentOrderID,
+			PaymentOrderID: updated.PaymentOrderID,
 			WalletUpdated:  true,
 			LedgerUpdated:  true,
 		}); err != nil {
 			return fmt.Errorf("mark order finalized flags: %w", err)
 		}
 
-		if err := q.MarkPaymentEventDoneIfComplete(ctx, order.CheckoutID); err != nil {
+		if err := q.MarkPaymentEventDoneIfComplete(ctx, updated.CheckoutID); err != nil {
 			return fmt.Errorf("mark checkout payment done: %w", err)
 		}
 		return nil
