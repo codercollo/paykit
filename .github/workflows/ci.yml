@@ -64,7 +64,7 @@ jobs:
       - name: Install golang-migrate and sqlc
         run: |
           go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.2
-          go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.28.0
+          go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0
 
       - name: Run migrations
         run: migrate -path internal/db/migration -database "$DB_SOURCE" -verbose up
