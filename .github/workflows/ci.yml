@@ -55,7 +55,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.27"
           cache: true
 
       - name: Add Go bin to PATH
@@ -75,9 +75,9 @@ jobs:
           git diff --exit-code internal/db/sqlc
 
       - name: Install golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          version: v2
 
       - name: Lint
         run: golangci-lint run ./...
